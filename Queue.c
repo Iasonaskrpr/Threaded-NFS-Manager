@@ -13,6 +13,7 @@ typedef struct sync_info_mem_store {
     char* target_ip;
     int source_port;
     int target_port;
+    char* filename;
 } info;
 
 typedef struct queue {
@@ -26,7 +27,7 @@ void initialize(queue** q,int max) {
     pthread_mutex_init(&buffer_lock, NULL);
     pthread_cond_init(&buffer_var, NULL);
 }
-void push(queue** q, const char* source, const char* target, const char* source_ip, const char* target_ip, int source_port, int target_port) {
+void push(queue** q, const char* source, const char* target, const char* source_ip, const char* target_ip, int source_port, int target_port, const char* filename) {
     pthread_mutex_lock(&buffer_lock);
     while(is_buffer_full()) {
         pthread_cond_wait(&buffer_var, &buffer_lock);
@@ -40,12 +41,13 @@ void push(queue** q, const char* source, const char* target, const char* source_
     new->data.target_dir = strdup(target);
     new->data.source_ip = strdup(source_ip);
     new->data.target_ip = strdup(target_ip);
-
+    new->data.filename = strdup(filename);
     if (!new->data.source_dir || !new->data.target_dir || !new->data.source_ip || !new->data.target_ip) {
         free(new->data.source_dir);
         free(new->data.target_dir);
         free(new->data.source_ip);
         free(new->data.target_ip);
+        free(new->data.filename);
         free(new);
         pthread_mutex_unlock(&buffer_lock);
         return;
@@ -66,7 +68,7 @@ void push(queue** q, const char* source, const char* target, const char* source_
     pthread_mutex_unlock(&buffer_lock);
 }
 
-int pop(queue** q, char* source, char* target, char* source_ip, char* target_ip, int* source_port, int* target_port) {
+int pop(queue** q, char* source, char* target, char* source_ip, char* target_ip, int* source_port, int* target_port,char* filename) {
     pthread_mutex_lock(&buffer_lock);
     while(is_buffer_empty()) pthread_cond_wait(&buffer_var, &buffer_lock);
     queue* temp = *q;
@@ -82,11 +84,13 @@ int pop(queue** q, char* source, char* target, char* source_ip, char* target_ip,
     strcpy(target_ip, temp->data.target_ip);
     *source_port = temp->data.source_port;
     *target_port = temp->data.target_port;
+    strcpy(filename, temp->data.filename);
     *q = temp->next;
     free(temp->data.source_dir);
     free(temp->data.target_dir);
     free(temp->data.source_ip);
     free(temp->data.target_ip);
+    free(temp->data.filename);
     free(temp);
     current_buffer--;
     pthread_cond_signal(&buffer_var);
@@ -114,4 +118,47 @@ int is_buffer_empty() {
 
 int is_buffer_full() {
     return current_buffer == max_buffer;
+}
+int is_syncing(queue* q,char* source, char* target, int port, char* ip) {
+    pthread_mutex_lock(&buffer_lock);
+    queue* cur = q;
+    while(cur != NULL) {
+        if(strcmp(cur->data.source_dir, source) == 0 && strcmp(cur->data.target_dir, target) == 0 && cur->data.source_port == port && strcmp(cur->data.source_ip, ip) == 0) {
+            pthread_mutex_unlock(&buffer_lock);
+            return 1;
+        }
+        cur = cur->next;
+    }
+    pthread_mutex_unlock(&buffer_lock);
+    return 0; 
+}
+void remove_all_syncing(queue** q, char* source, char* target,int port, char* ip) {
+    pthread_mutex_lock(&buffer_lock);
+    queue* cur = *q;
+    queue* prev = NULL;
+    while(cur != NULL) {
+        if(strcmp(cur->data.source_dir, source) == 0 && strcmp(cur->data.target_dir, target) == 0 && cur->data.source_port == port && strcmp(cur->data.source_ip, ip) == 0) {
+            if(prev == NULL) {
+                *q = cur->next; // Remove head
+            } else {
+                prev->next = cur->next; // Remove current
+            }
+            free(cur->data.source_dir);
+            free(cur->data.target_dir);
+            free(cur->data.source_ip);
+            free(cur->data.target_ip);
+            free(cur);
+            if(prev == NULL) {
+                cur = *q; // Reset to head
+            } else {
+                cur = prev->next; // Move to next
+            }
+            current_buffer--;
+        } else {
+            prev = cur;
+            cur = cur->next;
+        }
+    }
+    pthread_cond_signal(&buffer_var);
+    pthread_mutex_unlock(&buffer_lock);
 }
