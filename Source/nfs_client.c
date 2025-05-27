@@ -27,7 +27,18 @@ void getdir(char* command, char* dir_name,int ind) {
     }
     dir_name[i] = '\0';
 }
-
+void get_chunk_size(char* command, int* chunk_size, int ind) {
+    char size_str[16];
+    int i = 0;
+    while(!isdigit(command[ind])) {
+        ind++;
+    }
+    while (command[ind] != ' ' && isdigit(command[ind])) {
+        size_str[i++] = command[ind++];
+    }
+    size_str[i] = '\0';
+    *chunk_size = atoi(size_str);
+}
 int main(int argc, char *argv[]){
     if(argc != 3){
         fprintf(stderr, "Usage: %s -p <server_port>\n", argv[0]);
@@ -49,6 +60,8 @@ int main(int argc, char *argv[]){
     char command[2048];
     char buf[65536];
     char dir_name[2048];
+    char file_name[2048];
+    int file_fd;
     if(sockfd == -1){
         perror("Error creating socket");
         exit(EXIT_FAILURE);
@@ -99,15 +112,122 @@ int main(int argc, char *argv[]){
             close(client_sock);
         }
         else if(strncmp(command, "PULL", 4) == 0){
-            
+            struct stat file_stat;
+            getdir(command, dir_name, 5);
+            if(stat(dir_name, &file_stat) == -1){
+                bts = -1;
+                write(client_sock, &bts, sizeof(int));
+                write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                close(client_sock);
+                continue; 
+            }
+            file_fd = open(dir_name, O_RDONLY);
+            if(file_fd == -1){
+                bts = -1;
+                write(client_sock, &bts, sizeof(int));
+                write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                close(client_sock);
+                continue; 
+            }
+            if (fstat(file_fd, &file_stat) == -1) {
+                bts = -1;
+                write(client_sock, &bts, sizeof(int));
+                write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                close(client_sock);
+                continue;
+            }
+            if(write(client_sock, &file_stat.st_size, sizeof(file_stat.st_size)) == -1){
+                perror("Error sending file size");
+                close(file_fd);
+                close(client_sock);
+                continue;
+            }
+            if(write(client_sock, " " , 2) == -1){
+                perror("Error sending to manager");
+                close(file_fd);
+                close(client_sock);
+                continue;
+            }
+            bytes_read = 0;
+            while((bytes_read += read(file_fd, buf, sizeof(buf)))< file_stat.st_size){
+                if(bytes_read == -1){
+                    write(client_sock, &bts, sizeof(int));
+                    write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                    close(file_fd);
+                    close(client_sock);
+                }
+                if(write(client_sock, buf, bytes_read) == -1){
+                    perror("Error sending file data");
+                    close(file_fd);
+                    close(client_sock);
+                    continue;
+                }
+            }
+            close(file_fd);
+            close(client_sock);
         }
         else if(strncmp(command, "PUSH", 4) == 0){
-            // Handle PUSH command
+            getdir(command, dir_name, 5);
+            get_chunk_size(command, &bts,5);
+            if(bts == 0){
+                write(client_sock, "." , 1);
+                close(client_sock);
+                continue; 
+            }
+            else if(bts == -1){
+               file_fd = open(dir_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if(file_fd == -1){
+                    perror("Error creating file");
+                    write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                    close(client_sock);
+                    continue; 
+                }
+                bts = 0;
+                snprintf(buf, sizeof(buf), "File %s created successfully\n", dir_name);
+                write(client_sock, strlen(buf)+1, sizeof(int));
+                write(client_sock, buf, strlen(buf) + 1);
+                close(file_fd);
+                close(client_sock); 
+            }
+            else if(bts > 0){
+                file_fd = open(dir_name,O_WRONLY);
+                if(file_fd == -1){
+                    perror("Error opening file for writing");
+                    write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                    close(client_sock);
+                    continue; 
+                }
+                bytes_read = 0;
+                while(bytes_read < bts){
+                    int r = read(client_sock, buf, bts - bytes_read);
+                    if(r < 0){
+                        perror("Error reading from client socket");
+                        write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                        close(file_fd);
+                        close(client_sock);
+                        continue;
+                    }
+                    if(write(file_fd, buf, r) == -1){
+                        perror("Error writing to file");
+                        write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                        close(file_fd);
+                        close(client_sock);
+                        continue;
+                    }
+                    bytes_read += r;
+                }
+            }
+            else{
+                write(client_sock, "Invalid chunk size\n", 20);
+                close(client_sock);
+                continue;
+            }
         }
         else{
-            bts = -1;
-            write(client_sock,&bts,sizeof(int));
             write(client_sock, "Unknown command\n", 17);
         }
+        bts = 0;
+        close(file_fd);
+        close(client_sock);
     }
 }
