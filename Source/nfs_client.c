@@ -62,6 +62,7 @@ int main(int argc, char *argv[]){
     char dir_name[2048];
     char file_name[2048];
     int file_fd;
+    int bytes_written = 0;
     if(sockfd == -1){
         perror("Error creating socket");
         exit(EXIT_FAILURE);
@@ -85,7 +86,7 @@ int main(int argc, char *argv[]){
         
         int bytes_read = 0;
         int bts;
-        if((bytes_read = read(client_sock, command, sizeof(command) - 1)) <= 0){
+        if((bytes_read = read(client_sock, command, sizeof(command) - 1)) < 0){
             perror("Error reading from client socket");
             close(client_sock);
             continue;
@@ -94,9 +95,9 @@ int main(int argc, char *argv[]){
         if(strncmp(command, "LIST", 4) == 0){
             getdir(command, dir_name, 5); 
             if((source_dir = opendir(dir_name)) == NULL){
-                bts = -1;
-                write(client_sock, &bts, sizeof(int));
-                write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                snprintf(buf, sizeof(buf), "ERROR opening directory: %s\n", strerror(errno));
+                write(client_sock, buf, strlen(buf) + 1);
+                perror("Error opening directory");
                 close(client_sock);
                 continue; 
             }
@@ -105,8 +106,10 @@ int main(int argc, char *argv[]){
                     continue;
                 }
                 snprintf(buf, sizeof(buf), "%s\n", dir_entry->d_name);
+                bts = strlen(buf);
                 write(client_sock, buf, strlen(buf));
             }
+            bts = 0;
             write(client_sock, ".", 1); // Indicate end of listing
             closedir(source_dir);
             close(client_sock);
@@ -114,6 +117,7 @@ int main(int argc, char *argv[]){
         else if(strncmp(command, "PULL", 4) == 0){
             struct stat file_stat;
             getdir(command, dir_name, 5);
+            printf("Pulling file: %s\n", dir_name);
             if(stat(dir_name, &file_stat) == -1){
                 bts = -1;
                 write(client_sock, &bts, sizeof(int));
@@ -136,32 +140,48 @@ int main(int argc, char *argv[]){
                 close(client_sock);
                 continue;
             }
+            printf("File size: %ld bytes\n", file_stat.st_size);
             if(write(client_sock, &file_stat.st_size, sizeof(file_stat.st_size)) == -1){
                 perror("Error sending file size");
                 close(file_fd);
                 close(client_sock);
                 continue;
             }
-            if(write(client_sock, " " , 2) == -1){
-                perror("Error sending to manager");
-                close(file_fd);
-                close(client_sock);
-                continue;
-            }
             bytes_read = 0;
-            while((bytes_read += read(file_fd, buf, sizeof(buf)))< file_stat.st_size){
+            bytes_written = 0;
+            bytes_read = read(file_fd, buf, sizeof(buf));
+            while(bytes_written< file_stat.st_size){
                 if(bytes_read == -1){
-                    write(client_sock, &bts, sizeof(int));
                     write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
                     close(file_fd);
                     close(client_sock);
                 }
-                if(write(client_sock, buf, bytes_read) == -1){
+                printf("Sending: %s\n", buf);
+                bts = write(client_sock, buf, bytes_read);
+                if(bts == -1){
                     perror("Error sending file data");
                     close(file_fd);
                     close(client_sock);
                     continue;
                 }
+                bytes_written += bts;
+                if(bytes_written < file_stat.st_size){
+                    bytes_read = read(file_fd, buf, sizeof(buf));
+                    if(bytes_read == -1){
+                        perror("Error reading from file");
+                        write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
+                        close(file_fd);
+                        close(client_sock);
+                        continue;
+                    }
+                }
+            }
+            read(client_sock, buf, 1); // Wait for acknowledgment
+            if(buf[0] != '.'){
+                perror("Error receiving acknowledgment from client");
+                close(file_fd);
+                close(client_sock);
+                continue;
             }
             close(file_fd);
             close(client_sock);
@@ -169,6 +189,7 @@ int main(int argc, char *argv[]){
         else if(strncmp(command, "PUSH", 4) == 0){
             getdir(command, dir_name, 5);
             get_chunk_size(command, &bts,5);
+            printf("%d bytes to write to file: %s\n", bts, dir_name);
             if(bts == 0){
                 write(client_sock, "." , 1);
                 close(client_sock);
@@ -176,6 +197,7 @@ int main(int argc, char *argv[]){
             }
             else if(bts == -1){
                file_fd = open(dir_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+               printf("Creating file: %s\n", dir_name);
                 if(file_fd == -1){
                     perror("Error creating file");
                     write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);

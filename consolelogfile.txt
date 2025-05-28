@@ -1,0 +1,1 @@
+[2025-05-28 14:58:59] Command add flat_sample_folder/main_folder_15@127.0.0.1:5000 backup/backup15@127.0.0.1:6000
