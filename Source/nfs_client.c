@@ -16,24 +16,38 @@
 #include <signal.h>
 #include <dirent.h>
 #include <ctype.h>
+void ensure_parent_dir(const char *path) {
+    char *dup = strdup(path);
+    char *dir = dirname(dup);
+    struct stat st = {0};
+    if (stat(dir, &st) == -1) {
+        ensure_parent_dir(dir);
+        mkdir(dir, 0755);
+    }
+    free(dup);
+}
+//ERROR?
 void getdir(char* command, char* dir_name,int ind) {
     int i = 0;
-    while (command[ind] != '\0' && command[ind] != '\n') {
-        if (command[ind] == ' ') {
-            ind++;
-            continue;
-        }
+    while (command[ind] != '\0' && command[ind] != '\n' && command[ind] != ' ') {
         dir_name[i++] = command[ind++];
     }
     dir_name[i] = '\0';
 }
-void get_chunk_size(char* command, int* chunk_size, int ind) {
+//ERROR HERE
+void get_chunk_size(const char* command, int* chunk_size, int ind) {
     char size_str[16];
-    int i = 0;
-    while(!isdigit(command[ind])) {
+    int i = 0, len = strlen(command);
+    while (ind < len && command[ind] != ' ') {
         ind++;
     }
-    while (command[ind] != ' ' && isdigit(command[ind])) {
+    if (ind < len) ind++;
+    if (ind < len && (command[ind] == '-' || command[ind] == '+')) {
+        if (i < (int)sizeof(size_str)-1) {
+            size_str[i++] = command[ind++];
+        }
+    }
+    while (ind < len && isdigit((unsigned char)command[ind]) && i < (int)sizeof(size_str)-1) {
         size_str[i++] = command[ind++];
     }
     size_str[i] = '\0';
@@ -60,6 +74,7 @@ int main(int argc, char *argv[]){
     char command[2048];
     char buf[65536];
     char dir_name[2048];
+    int bts_to_read;
     char file_name[2048];
     int file_fd;
     int bytes_written = 0;
@@ -79,19 +94,32 @@ int main(int argc, char *argv[]){
     }
     while(1){
         int client_sock = accept(sockfd, NULL, NULL);
+        printf("Got a connection\n");
         if(client_sock == -1){
             perror("Error accepting connection");
             continue;
         }
-        
         int bytes_read = 0;
         int bts;
-        if((bytes_read = read(client_sock, command, sizeof(command) - 1)) < 0){
+        bytes_read = read(client_sock, &bts_to_read, sizeof(int));
+        if (bytes_read < 0) {
             perror("Error reading from client socket");
             close(client_sock);
             continue;
         }
+        bytes_read = 0;
+        printf("Bytes to read: %d\n", bts_to_read);
+        while(bytes_read < bts_to_read){
+            int r = read(client_sock, command + bytes_read, bts_to_read - bytes_read);
+            if(r < 0){
+                perror("Error reading from client socket");
+                close(client_sock);
+                continue;
+            }
+            bytes_read += r;
+        }
         command[bytes_read] = '\0';
+        printf("Received command: %s\n", command);
         if(strncmp(command, "LIST", 4) == 0){
             getdir(command, dir_name, 5); 
             if((source_dir = opendir(dir_name)) == NULL){
@@ -140,7 +168,6 @@ int main(int argc, char *argv[]){
                 close(client_sock);
                 continue;
             }
-            printf("File size: %ld bytes\n", file_stat.st_size);
             if(write(client_sock, &file_stat.st_size, sizeof(file_stat.st_size)) == -1){
                 perror("Error sending file size");
                 close(file_fd);
@@ -156,7 +183,6 @@ int main(int argc, char *argv[]){
                     close(file_fd);
                     close(client_sock);
                 }
-                printf("Sending: %s\n", buf);
                 bts = write(client_sock, buf, bytes_read);
                 if(bts == -1){
                     perror("Error sending file data");
@@ -176,40 +202,27 @@ int main(int argc, char *argv[]){
                     }
                 }
             }
-            read(client_sock, buf, 1); // Wait for acknowledgment
-            if(buf[0] != '.'){
-                perror("Error receiving acknowledgment from client");
-                close(file_fd);
-                close(client_sock);
-                continue;
-            }
             close(file_fd);
             close(client_sock);
         }
         else if(strncmp(command, "PUSH", 4) == 0){
             getdir(command, dir_name, 5);
             get_chunk_size(command, &bts,5);
-            printf("%d bytes to write to file: %s\n", bts, dir_name);
+            printf("Pushing file: %s with chunk size: %d\n", dir_name, bts);
             if(bts == 0){
                 write(client_sock, "." , 1);
                 close(client_sock);
                 continue; 
             }
             else if(bts == -1){
-               file_fd = open(dir_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-               printf("Creating file: %s\n", dir_name);
+                ensure_parent_dir(dir_name);
+                file_fd = open(dir_name, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                printf("Creating file: %s\n", dir_name);
                 if(file_fd == -1){
                     perror("Error creating file");
                     write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
-                    close(client_sock);
                     continue; 
                 }
-                bts = 0;
-                snprintf(buf, sizeof(buf), "File %s created successfully\n", dir_name);
-                write(client_sock, strlen(buf)+1, sizeof(int));
-                write(client_sock, buf, strlen(buf) + 1);
-                close(file_fd);
-                close(client_sock); 
             }
             else if(bts > 0){
                 file_fd = open(dir_name,O_WRONLY);
