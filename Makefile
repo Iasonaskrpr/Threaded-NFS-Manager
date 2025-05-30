@@ -53,18 +53,4 @@ clean:
 	rm -f $(OBJ_DIR)/*.o $(MANAGER_EXEC) $(CONSOLE_EXEC) $(CLIENT_EXEC) fss_out fss_in
 	rm -rf $(OBJ_DIR)
 
-# Run combinations
-run: all
-	./$(MANAGER_EXEC) -l $(LOG_DIR)/logfile.txt -c ConfigFiles/config.txt -n 15 &
-	./$(CONSOLE_EXEC) -l $(LOG_DIR)/consolelogfile.txt
-
-run_manager: manager
-	./$(MANAGER_EXEC) -l $(LOG_DIR)/logfile.txt -c ConfigFiles/config.txt -n 15
-
-run_console: console
-	./$(CONSOLE_EXEC) -l $(LOG_DIR)/consolelogfile.txt
-
-run_client: client
-	./$(CLIENT_EXEC)
-
-.PHONY: all clean run dirs manager console client run_manager run_console run_client
+.PHONY: all clean run dirs manager console client

@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include "Queue.h"
 int max_buffer;
 int current_buffer;
 pthread_mutex_t buffer_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -20,6 +21,13 @@ typedef struct queue {
     info data;
     struct queue* next;
 } queue;
+int is_buffer_empty() {
+    return current_buffer == 0;
+}
+
+int is_buffer_full() {
+    return current_buffer == max_buffer;
+}
 void initialize(queue** q,int max) {
     *q = NULL;
     max_buffer = max;
@@ -112,13 +120,7 @@ void destroy(queue* q) {
     max_buffer = 0;
     current_buffer = 0;
 }
-int is_buffer_empty() {
-    return current_buffer == 0;
-}
 
-int is_buffer_full() {
-    return current_buffer == max_buffer;
-}
 int is_syncing(queue* q,char* source, char* target, int port, char* ip) {
     pthread_mutex_lock(&buffer_lock);
     queue* cur = q;
