@@ -21,8 +21,6 @@
 
 #define BUF_SIZE 65536
 queue* buffer = NULL; 
-int active = 1; // Flag to indicate shutdown
-int active_threads = 0; // Number of active threads
 int fd_log; // File descriptor for the log file
 //Reads a single line from the config file and keeps track of index
 pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -232,6 +230,7 @@ void *worker(void* argc){
         char filename[1024];
         char full_source[2048];
         char full_target[2048];
+        char response[1024];
         int wrt;
         struct sockaddr_in serv_addr,serv_addr_target;
         struct sockaddr *serv_addr_target_ptr = (struct sockaddr*)&serv_addr_target;
@@ -283,20 +282,10 @@ void *worker(void* argc){
         }
         get_timestamp(time_str, sizeof(time_str));
         bytes_to_read = net_len;
-        if(bytes_to_read == 0){
-            get_timestamp(time_str, sizeof(time_str));
-            snprintf(log_buf, sizeof(log_buf), "[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PULL] [ERROR] [File is empty]\n", time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid));
-            pthread_mutex_lock(&log_mutex);
-            safe_write(fd_log, log_buf, strlen(log_buf));
-            pthread_mutex_unlock(&log_mutex);
-            close(sockfd);
-            close(sockfd_target);
-            continue;
-        }
         if(bytes_to_read < 0){
             // Read the rest of the data, it is the error message
-            char error_message[BUF_SIZE];
-            bytes_read = safe_read(sockfd, error_message, BUF_SIZE - 1);
+            char error_message[4096];
+            bytes_read = safe_read(sockfd, error_message, 4095);
             error_message[bytes_read] = '\0';
             get_timestamp(time_str, sizeof(time_str));
             snprintf(log_buf, sizeof(log_buf), "[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PULL] [ERROR] [%s]\n", time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid) , error_message);
@@ -311,8 +300,6 @@ void *worker(void* argc){
         int error = 0;
         snprintf(command, sizeof(command), "PUSH %s -1\n", full_target);
         wrt = strlen(command);
-        safe_write(sockfd_target, &wrt, sizeof(int));
-        safe_write(sockfd_target, command,wrt);
         if (safe_write(sockfd_target, &wrt, sizeof(int)) == -1||safe_write(sockfd_target, command,wrt) == -1) {
             get_timestamp(time_str, sizeof(time_str));
             snprintf(log_buf, sizeof(log_buf),"[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PUSH] [ERROR] [Failed to write to target: %s]\n",time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid), strerror(errno));
@@ -345,7 +332,7 @@ void *worker(void* argc){
             int chunk_size = (bytes_to_read - bytes_read > BUF_SIZE) ? BUF_SIZE : (bytes_to_read - bytes_read);
             int r = safe_read(sockfd, buf, chunk_size);
             if (r < 0) {
-                error = 1; // Set error flag if read fails
+                error = 1; 
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf),"[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PULL] [ERROR] [Failed to read data chunk: %s]\n",time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid), strerror(errno));
                 pthread_mutex_lock(&log_mutex);
@@ -353,7 +340,6 @@ void *worker(void* argc){
                 pthread_mutex_unlock(&log_mutex);
                 break;
             }
-            printf("Pushing %s\n",buf);
             snprintf(command, sizeof(command), "PUSH %s %d ", full_target, r);
             wrt = strlen(command);
             if (safe_write(sockfd_target, &wrt, sizeof(int)) == -1 || safe_write(sockfd_target, command, wrt) == -1 || safe_write(sockfd_target, buf, r) == -1) {
@@ -366,6 +352,33 @@ void *worker(void* argc){
                 break;
             }
             bytes_read += r;
+            if(safe_read(sockfd_target,&wrt,sizeof(int)) <0){
+                error = 1;
+                get_timestamp(time_str, sizeof(time_str));
+                snprintf(log_buf, sizeof(log_buf),"[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PUSH] [ERROR] [%s]\n",time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid), strerror(errno));
+                pthread_mutex_lock(&log_mutex);
+                safe_write(fd_log, log_buf, strlen(log_buf));
+                pthread_mutex_unlock(&log_mutex);
+                break;
+            }
+            if(wrt == -1){
+                error = 1;
+                bytes_read = safe_read(sockfd,buf,sizeof(buf));
+                buf[bytes_read] = '\0';
+                get_timestamp(time_str, sizeof(time_str));
+                snprintf(log_buf, sizeof(log_buf),"[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PUSH] [ERROR] [%s]\n",time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid), strerror(errno));
+                pthread_mutex_lock(&log_mutex);
+                safe_write(fd_log, log_buf, strlen(log_buf));
+                pthread_mutex_unlock(&log_mutex);
+                close(sockfd_target);
+                close(sockfd);
+                break;
+            }
+        }
+        if (error) {
+            close(sockfd);
+            close(sockfd_target);
+            continue; // Skip logging if there was an error
         }
         snprintf(command, sizeof(command), "PUSH %s 0 ", full_target);
         wrt = strlen(command);
@@ -380,17 +393,13 @@ void *worker(void* argc){
             pthread_mutex_unlock(&log_mutex);
             continue;
         }
-        if (error) {
-            close(sockfd);
-            close(sockfd_target);
-            continue; // Skip logging if there was an error
-        }
+        
         // Since reading and writting are simoltaneous, we can log both operations here
-        bytes_read = safe_read(sockfd_target, buf, BUF_SIZE - 1);
-        buf[bytes_read] = '\0';
-        if(buf[0] != '.') {
+        bytes_read = safe_read(sockfd_target, response, sizeof(response));
+        response[bytes_read] = '\0';
+        if(response[0] != '.') {
             get_timestamp(time_str, sizeof(time_str));
-            snprintf(log_buf, sizeof(log_buf), "[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PUSH] [ERROR] [%s]\n", time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid),buf);
+            snprintf(log_buf, sizeof(log_buf), "[%s] [%s@%s:%d] [%s@%s:%d] [%ld] [PUSH] [ERROR] [%s]\n", time_str, full_source, source_ip, source_port, full_target, target_ip, target_port, syscall(SYS_gettid),response);
             pthread_mutex_lock(&log_mutex);
             safe_write(fd_log, log_buf, strlen(log_buf));
             pthread_mutex_unlock(&log_mutex);
@@ -416,9 +425,12 @@ int main(int argc, char* argv[]){
     char time_str[20]; //Used to store time
     int socket_number,sock;       
     char command[4096];
+    int sz;
     struct sockaddr_in server,client;
     struct sockaddr *server_ptr = (struct sockaddr*)&server;
     struct sockaddr *client_ptr = (struct sockaddr*)&client;
+    struct sockaddr_in serv_addr;
+    struct sockaddr *serv_addr_ptr = (struct sockaddr*)&serv_addr;
     socklen_t client_len = sizeof(client);
     int thread_limit = 0;
     char *logfile = NULL; //Used to store logfile
@@ -429,7 +441,17 @@ int main(int argc, char* argv[]){
     int fd_config;
     int config_length = 0;
     int config_index = 0;
+    int port;
     int read_bytes;
+    char source[2048];
+    char source_ip[INET_ADDRSTRLEN];
+    char source_port[6];
+    char target[2048];
+    char target_ip[INET_ADDRSTRLEN];
+    char buf[BUF_SIZE];
+    char target_port[6];
+    int sockfd;
+    int bytes_read = 0;
     for(int i = 1; i<argc;i+=2){
         if(!strcmp(argv[i],"-l")){
             logfile = argv[i+1];
@@ -488,6 +510,7 @@ int main(int argc, char* argv[]){
         perror("Error opening log file");
         exit(EXIT_FAILURE);
     }
+    signal(SIGPIPE, SIG_IGN); //Make sure program doesn't get killed if a socket is broken
     //Set up socket to communicate with console
     server.sin_family = AF_INET;
     server.sin_port = htons(socket_number);
@@ -511,16 +534,6 @@ int main(int argc, char* argv[]){
         pthread_create(&thread_handles[i], NULL, worker, NULL);
     }
     while(config_index < config_length){
-        char source[2048];
-        char source_ip[INET_ADDRSTRLEN];
-        char source_port[6];
-        char target[2048];
-        char target_ip[INET_ADDRSTRLEN];
-        char buf[BUF_SIZE];
-        char target_port[6];
-        int sockfd;
-        int bytes_read = 0;
-
         read_config_line(source,target,source_ip,source_port,target_ip,target_port,config_buf,&config_index);
         if((sockfd = socket(AF_INET, SOCK_STREAM, 0)) == -1){
             perror("Error creating socket");
@@ -555,7 +568,7 @@ int main(int argc, char* argv[]){
                 }
                 buf[bytes_read] = '\0';
                 if(buf[0] == 'E'&& buf[1] == 'R'&& buf[2] == 'R'&& buf[3] == 'O' && buf[4] == 'R') {
-                    printf("Error: %s\n", buf + 5);
+                    printf("Error listing %s %s\n", source,buf + 5); //Maybe log?
                     ind = bytes_read; // Move to the end of the buffer
                     continue;
                 }
@@ -588,54 +601,47 @@ int main(int argc, char* argv[]){
     }
     close(fd_config);
     int client_sock;
+    client_sock = accept(sock, client_ptr, &client_len);
     while(1) {
-        char source[2048];
-        char source_ip[INET_ADDRSTRLEN];
-        char source_port[6];
-        char target[2048];
-        char target_ip[INET_ADDRSTRLEN];
-        char buf[BUF_SIZE];
-        char target_port[6];
-        int bytes_read = 0;
-        int sockfd;
-        client_sock = accept(sock, client_ptr, &client_len);
         if(client_sock < 0) {
             perror("Error accepting connection");
-            continue; // Continue to accept next connection
+            exit(EXIT_FAILURE);
         }
-        bytes_read = safe_read(client_sock, command, BUF_SIZE - 1);
-        if(bytes_read < 0) {
+        if(safe_read(client_sock,&bytes_read,sizeof(int))<0){
             perror("Error reading from client socket");
-            close(client_sock);
-            continue; // Continue to accept next connection
+            exit(EXIT_FAILURE); 
         }
-        command[bytes_read] = '\0'; // Null-terminate the command
+
+        if(safe_read(client_sock,command,bytes_read)<0){
+            perror("Error reading from client socket");
+            exit(EXIT_FAILURE);
+        }
+        command[bytes_read] = '\0'; 
         if(strncmp(command, "shutdown", 8) == 0) {
             get_timestamp(time_str, sizeof(time_str));
             printf("[%s] Shutting down manager...\n", time_str);
-            close(client_sock);
             break;// Exit the loop to start shutdown sequence
         }
         else if(strncmp(command, "add", 3) == 0) {
             if(get_source_and_target(command, source, source_ip, source_port, target, target_ip, target_port) == -1) {
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Invalid add command\n", time_str);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
             if(is_syncing(buffer, source, target ,atoi(source_port), source_ip)) {
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Already in queue: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
-            struct sockaddr_in serv_addr;
-            struct sockaddr *serv_addr_ptr = (struct sockaddr*)&serv_addr;
-            int port = htons(atoi(source_port));
+            port = htons(atoi(source_port));
             serv_addr.sin_family = AF_INET;
             serv_addr.sin_port = port;
             serv_addr.sin_addr.s_addr = inet_addr(source_ip);
@@ -643,8 +649,9 @@ int main(int argc, char* argv[]){
             if(connect(sockfd, serv_addr_ptr, sizeof(serv_addr)) == -1){
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Error connecting to socket: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
-                close(client_sock);
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 continue;
             }
             snprintf(command, sizeof(command), "LIST %s\n", source);  // Add \n
@@ -652,17 +659,19 @@ int main(int argc, char* argv[]){
             if(safe_write(sockfd, &wrt, sizeof(int)) == -1 || safe_write(sockfd, command, strlen(command)) == -1){
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Error writing to socket: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
             if((bytes_read = safe_read(sockfd, buf, BUF_SIZE)) == -1){
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Error reading from socket: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
             buf[bytes_read] = '\0';
@@ -674,9 +683,10 @@ int main(int argc, char* argv[]){
                     if (bytes_read < 0) {
                         get_timestamp(time_str, sizeof(time_str));
                         snprintf(log_buf, sizeof(log_buf), "[%s] Error reading from socket: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                        safe_write(client_sock, log_buf, strlen(log_buf));
+                        sz = strlen(log_buf);
+                        safe_write(client_sock,&sz,sizeof(int));
+                        safe_write(client_sock, log_buf, sz);
                         printf("%s", log_buf);
-                        close(client_sock);
                         done = 1;
                         continue;
                     }
@@ -702,9 +712,7 @@ int main(int argc, char* argv[]){
                     ind++;
                 }
                 if (i > 0) {
-                    char full_source[2048];
-                    char full_target[2048];
-                    push(&buffer, full_source, full_target, source_ip, target_ip, atoi(source_port), atoi(target_port), filename);
+                    push(&buffer, source, target, source_ip, target_ip, atoi(source_port), atoi(target_port), filename);
                 }
                 }
                 close(sockfd);
@@ -713,31 +721,37 @@ int main(int argc, char* argv[]){
                 pthread_mutex_lock(&log_mutex);
                 safe_write(fd_log, log_buf, strlen(log_buf));
                 pthread_mutex_unlock(&log_mutex);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
             }
         else if(strncmp(command, "cancel", 6) == 0) {
             if(get_source(command, source, source_ip, source_port) == -1) {
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Invalid cancel command\n", time_str);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
             if(!is_syncing(buffer, source, target ,atoi(source_port), source_ip)) {
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Directory not being synchronized: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 printf("%s", log_buf);
-                close(client_sock);
                 continue;
             }
             else {
                 remove_all_syncing(&buffer, source, target, atoi(source_port), source_ip);
                 get_timestamp(time_str, sizeof(time_str));
                 snprintf(log_buf, sizeof(log_buf), "[%s] Synchronization stopped: %s@%s:%s\n", time_str, source, source_ip, source_port);
-                safe_write(client_sock, log_buf, strlen(log_buf));
+                sz = strlen(log_buf);
+                safe_write(client_sock,&sz,sizeof(int));
+                safe_write(client_sock, log_buf, sz);
                 pthread_mutex_lock(&log_mutex);
                 safe_write(fd_log, log_buf, strlen(log_buf));
                 pthread_mutex_unlock(&log_mutex);
@@ -747,33 +761,32 @@ int main(int argc, char* argv[]){
         else {
             fprintf(stderr, "Unknown command: %s\n", command);
             snprintf(log_buf, sizeof(log_buf), "Unknown command: %s\n", command);
-            safe_write(client_sock, log_buf, strlen(log_buf));
+            sz = strlen(log_buf);
+            safe_write(client_sock,&sz,sizeof(int));
+            safe_write(client_sock, log_buf, sz);
         }
-        close(client_sock);
     }
-
-
-
-
-
-
-
-    // Shutdown sequence
-    active = 0; // Set the active flag to 0 to signal threads to stop
     for (int i = 0; i < thread_limit; i++) {
         push(&buffer, "", "", "", "", -1, -1,""); // Push a special shutdown message
     }
+    get_timestamp(time_str,sizeof(time_str));
+    printf("[%s] Waiting for all active workers to finish.\n",time_str);
+    get_timestamp(time_str, sizeof(time_str));
+    printf("[%s] Processing remaining queued tasks.\n",time_str);
     for (int i = 0; i < thread_limit; i++) {
         pthread_join(thread_handles[i], NULL); // Wait for all threads to finish
     }
+    get_timestamp(time_str, sizeof(time_str));
+    snprintf(log_buf,sizeof(log_buf),"[%s] Manager shutdown complete exiting now.\n", time_str);
+    read_bytes = strlen(log_buf);
+    safe_write(client_sock,&read_bytes,sizeof(int));
+    safe_write(client_sock, log_buf, read_bytes); 
+    printf("%s",log_buf);
     close(fd_config);
     close(fd_log);
     destroy(buffer); // Clean up the queue
     free(thread_handles); // Free the thread handles array
+    close(client_sock);
     close(sock); // Close the server socket
-    // Log shutdown time
-    get_timestamp(time_str, sizeof(time_str));
-    sprintf(log_buf, "[%s] Manager shutdown complete exiting now.\n", time_str);
-    safe_write(fd_log, log_buf, strlen(log_buf));
     return 0;
 }

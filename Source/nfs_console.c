@@ -50,7 +50,7 @@ int main(int argc, char* argv[]){
     char command[1024];
     char time_str[20];
     char response[4096];
-    char log_message[600];
+    char log_message[2000];
     int size;
     int bytes_read;
     for(int i = 1; i<argc;i+=2){
@@ -115,14 +115,23 @@ int main(int argc, char* argv[]){
         get_timestamp(time_str, sizeof(time_str));
         snprintf(log_message,sizeof(log_message),"[%s] Command %s\n",time_str,command);
         write(fd_log,log_message,strlen(log_message));
-        if(write(sockfd, command, strlen(command)) == -1){
+        size = strlen(command);
+        if(write(sockfd,&size,sizeof(int))<0){
+            perror("Error writing to server");
+            continue;
+        }
+        if(write(sockfd, command, size) == -1){
             perror("Error writing to server");
             continue;
         }
         if(strncmp(command, "shutdown", 8) == 0){
             break;
         }
-        if((bytes_read = read(sockfd, response, sizeof(response) - 1)) <= 0){
+        if(read(sockfd,&size,sizeof(int))<0){
+            perror("Error reading from server");
+            continue;
+        }
+        if((bytes_read = read(sockfd, response, size)) <= 0){
             perror("Error reading from server");
             continue;
         }
@@ -130,11 +139,16 @@ int main(int argc, char* argv[]){
         printf("%s", response);
         fflush(stdout);
     }
-    if((bytes_read = read(sockfd, response, sizeof(response) - 1)) > 0){
-        response[bytes_read] = '\0';
-        printf("%s", response);
-        fflush(stdout);
+
+    if(read(sockfd,&size,sizeof(int))<0){
+        perror("Error reading from server");
     }
+    if((bytes_read = read(sockfd, response, size)) < 0){
+        perror("Error reading from server");
+    }
+    response[bytes_read] = '\0';
+    printf("%s", response);
+    fflush(stdout);
     close(sockfd);
     close(fd_log);
     return 0;
