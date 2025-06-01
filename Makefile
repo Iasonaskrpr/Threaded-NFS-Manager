@@ -1,13 +1,12 @@
 CC = gcc
-CFLAGS = -g -Wall
-COMPILE_ONLY = -c $(CFLAGS)
+CFLAGS = -Wall -Wextra -pthread
+COMPILE_ONLY = -c -Wall -Wextra -pthread
 
 SRC_DIR = Source
 DATA_DIR = Data_Structs
 
 OBJ_DIR = ObjectFiles
 LOG_DIR = LogFiles
-BACKUP_DIR = backup
 
 MANAGER_OBJS = $(OBJ_DIR)/nfs_manager.o $(OBJ_DIR)/Queue.o
 CONSOLE_OBJS = $(OBJ_DIR)/nfs_console.o
@@ -21,7 +20,7 @@ all: dirs $(MANAGER_EXEC) $(CONSOLE_EXEC) $(CLIENT_EXEC)
 
 # Create required directories
 dirs:
-	mkdir -p $(OBJ_DIR) $(LOG_DIR) $(BACKUP_DIR)
+	mkdir -p $(OBJ_DIR) $(LOG_DIR) 
 
 # Build executables
 $(MANAGER_EXEC): $(MANAGER_OBJS)
@@ -50,7 +49,7 @@ client: dirs $(CLIENT_EXEC)
 
 # Clean everything
 clean:
-	rm -f $(OBJ_DIR)/*.o $(MANAGER_EXEC) $(CONSOLE_EXEC) $(CLIENT_EXEC) fss_out fss_in
+	rm -f $(OBJ_DIR)/*.o $(MANAGER_EXEC) $(CONSOLE_EXEC) $(CLIENT_EXEC)
 	rm -rf $(OBJ_DIR)
 
 .PHONY: all clean run dirs manager console client
