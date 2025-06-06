@@ -208,6 +208,7 @@ int main(int argc, char *argv[]){
                     end = 1;
                     write(client_sock, "." , 1);
                     close(client_sock);
+                    close(file_fd);
                     continue; 
                 }
                 else if(bts == -1){
@@ -222,13 +223,6 @@ int main(int argc, char *argv[]){
                     write(client_sock,&bts,sizeof(int));
                 }
                 else if(bts > 0){
-                    file_fd = open(dir_name,O_WRONLY);
-                    if(file_fd == -1){
-                        perror("Error opening file for writing");
-                        write(client_sock, strerror(errno), strlen(strerror(errno)) + 1);
-                        close(client_sock);
-                        continue; 
-                    }
                     bytes_read = 0;
                     while(bytes_read < bts){
                         int r = read(client_sock, buf, bts - bytes_read);
